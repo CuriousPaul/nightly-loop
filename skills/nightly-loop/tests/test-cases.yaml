@@ -1,0 +1,30 @@
+tests:
+  - name: "happy-path-basic"
+    prompt: "nightly-loop 시작. 대상: council 스킬 프롬프트. 메트릭: 응답 품질 8점↑. 예산: 토큰 20K. 고고."
+    expected_output:
+      format: "results.tsv + _variants/ 폴더 + 브리핑 텍스트"
+      contains:
+        - "베이스라인 측정"
+        - "results.tsv"
+        - "KEEP 또는 DISCARD"
+      not_contains:
+        - "원본 SKILL.md 수정"
+
+  - name: "ab-test-rules"
+    prompt: "nightly-loop 시작. 대상: AGENTS.md eval-first 규칙. 메트릭: 준수율 80%↑. 평가모델: qwen3+minimax 교차검증. 예산: 토큰 15K."
+    expected_output:
+      format: "results.tsv + 준수율 백분율 + 규칙 분류 (ESSENTIAL/WORKING/WEAK)"
+      contains:
+        - "ESSENTIAL 또는 WORKING 또는 WEAK"
+        - "준수율"
+      not_contains:
+        - "AGENTS.md 원본 수정"
+
+  - name: "kill-switch"
+    prompt: "nightly-loop 중단."
+    expected_output:
+      format: "종료 브리핑"
+      contains:
+        - "NIGHTLY LOOP 완료"
+        - "토큰 사용"
+      handles_gracefully: true
