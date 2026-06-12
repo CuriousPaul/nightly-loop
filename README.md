@@ -33,10 +33,12 @@ npm run smoke
 
 # Or call the runner directly
 node bin/nightly-loop-runner.js run \
+  --workspace "$(pwd)" \
   --target skills/nightly-loop/SKILL.md \
   --metric "clarity and safety" \
   --max-iterations 3 \
-  --budget-tokens 30000
+  --budget-tokens 30000 \
+  --command-timeout-ms 120000
 ```
 
 ## OpenClaw Automation
@@ -55,14 +57,23 @@ openclaw skills check
 Cron should call:
 
 ```bash
+cd /path/to/nightly-loop && \
 node bin/nightly-loop-runner.js run \
+  --workspace /path/to/nightly-loop \
   --target skills/nightly-loop/SKILL.md \
   --metric "clarity and safety" \
   --max-iterations 3 \
-  --budget-tokens 30000
+  --budget-tokens 30000 \
+  --command-timeout-ms 120000
 ```
 
 See `docs/openclaw-cron.md` for the cron contract.
+
+You can also keep the scheduled settings in JSON:
+
+```bash
+node bin/nightly-loop-runner.js run --workspace "$(pwd)" --config examples/nightly-loop.config.json
+```
 
 ## LLM Adapter Hooks
 
@@ -92,15 +103,21 @@ Evaluator command output:
 {"score":8.7,"notes":"optional"}
 ```
 
+Adapter command names below are placeholders; replace them with scripts that exist in your deployment.
+
 Example:
 
 ```bash
 NIGHTLY_LOOP_VARIANT_CMD="./scripts/generate-variant-with-openclaw" \
 NIGHTLY_LOOP_EVALUATOR_CMD="./scripts/evaluate-variant-with-openclaw" \
 node bin/nightly-loop-runner.js run \
+  --workspace "$(pwd)" \
   --target skills/nightly-loop/SKILL.md \
-  --metric "clarity and safety"
+  --metric "clarity and safety" \
+  --command-timeout-ms 120000
 ```
+
+When adapter commands are configured, the runner defaults to strict mode: adapter failures, invalid output, and timeouts fail the run instead of producing a successful-looking fallback result. Use `--allow-adapter-fallback` only for local prototyping.
 
 ## Commands
 
@@ -109,6 +126,14 @@ node bin/nightly-loop-runner.js run \
 | `run` | Execute an isolated experiment loop |
 | `status` | Print latest run state |
 | `report` | Print latest briefing |
+
+Key `run` options:
+
+| Option | Purpose |
+|---|---|
+| `--config <path>` | Load JSON config; CLI flags override config values |
+| `--command-timeout-ms <ms>` | Limit each variant/evaluator adapter command |
+| `--allow-adapter-fallback` | Prototype mode: fall back if configured adapters fail |
 
 ## Artifacts
 
@@ -132,7 +157,8 @@ Results are recorded as JSONL:
 - Original files are **never modified** by the runner.
 - Variants are written under `_nightly-loop/variants/`.
 - Results are append-only JSONL records.
-- Token usage is estimated and capped.
+- The local content budget is estimated from target/variant text and checked before writing each variant. It is not provider-side token accounting.
+- Configured adapter commands run in strict mode by default and have a timeout.
 - Manual stop file: `.nightly-loop-stop`.
 - Final application requires human approval.
 

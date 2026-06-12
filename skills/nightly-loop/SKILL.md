@@ -68,18 +68,25 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 실제 실행 명령:
 ```bash
 node bin/nightly-loop-runner.js run \
+  --workspace "$(pwd)" \
   --target skills/nightly-loop/SKILL.md \
   --metric "clarity and safety" \
   --max-iterations 3 \
-  --budget-tokens 30000
+  --budget-tokens 30000 \
+  --command-timeout-ms 120000
 ```
 
-LLM/OpenClaw 기반 변형·평가를 붙일 때는 runner adapter hook을 사용한다:
+LLM/OpenClaw 기반 변형·평가를 붙일 때는 runner adapter hook을 사용한다. 아래 script 이름은 placeholder이므로 실제 배포 환경에 존재하는 adapter로 바꾼다:
 ```bash
 NIGHTLY_LOOP_VARIANT_CMD="./scripts/generate-variant-with-openclaw" \
 NIGHTLY_LOOP_EVALUATOR_CMD="./scripts/evaluate-variant-with-openclaw" \
-node bin/nightly-loop-runner.js run --target skills/nightly-loop/SKILL.md
+node bin/nightly-loop-runner.js run \
+  --workspace "$(pwd)" \
+  --target skills/nightly-loop/SKILL.md \
+  --command-timeout-ms 120000
 ```
+
+Adapter가 설정된 경우 기본은 strict mode다. adapter 실패, invalid output, timeout은 성공처럼 fallback하지 않고 실패로 다룬다. 로컬 프로토타입에서만 `--allow-adapter-fallback`을 쓴다.
 
 **토큰 예산 가이드:**
 | 실험 규모 | 추천 예산 | 근거 |
@@ -167,8 +174,9 @@ STOP 조건:
 
 | 안전장치 | 구현 |
 |---------|------|
-| **원본 보호** | 원본 파일 절대 수정. 변형은 별도 `_variants/` 폴더에만 저장 |
-| **토큰 예산** | 실험 시작 전 최대 토큰 설정. 초과 시 즉시 중단 |
+| **원본 보호** | 원본 파일 절대 수정. 변형은 별도 `_nightly-loop/variants/` 폴더에만 저장 |
+| **로컬 콘텐츠 예산** | target/variant 텍스트 길이 기반 추정. 다음 variant 작성 전에 초과 여부 확인 |
+| **Adapter timeout** | 외부 generator/evaluator 명령은 timeout을 설정해 cron hang 방지 |
 | **실패 아카이브** | 폐기된 실험도 기록 (학습 자료) |
 | **수렴 체크** | 5회 연속 개선 없으면 에스컬레이션 |
 | **Kill Switch** | "nightly-loop 중단" 명령으로 즉시 정지 |
@@ -233,7 +241,7 @@ STOP 조건:
 - **원본 파일 절대 덮어쓰지 않음** — 모든 변형은 별도 저장, 최종 채택은 사람 승인 후
 - **평가 모델 분리 필수** — 생성자와 평가자가 같으면 bias 발생 (오늘 실험에서 확인)
 - **LLM 생성 변형은 품질 검증 필수** — 점수는 높아도 diff 확인 시 불량일 수 있음
-- **토큰 예산은 여유 있게** — 실제 사용량은 예상의 1.5~2배
+- **예산은 보수적으로** — runner의 기본 예산은 provider 청구 토큰이 아니라 로컬 콘텐츠 길이 추정이다. 실제 LLM adapter 비용은 adapter 쪽에서 별도 관리한다.
 - GLM 계열 모델은 규칙 준수율이 낮을 수 있음 — 평가용보다는 생성용으로 활용
 
 ## 관련 스킬

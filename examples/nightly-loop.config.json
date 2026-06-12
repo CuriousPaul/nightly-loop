@@ -4,6 +4,7 @@
   "maxIterations": 3,
   "budgetTokens": 30000,
   "maxNoImprovement": 5,
+  "commandTimeoutMs": 120000,
   "results": "memory/nightly-results.jsonl",
   "variantsDir": "_nightly-loop/variants",
   "briefingsDir": "_nightly-loop/briefings",

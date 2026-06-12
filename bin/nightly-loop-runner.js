@@ -9,10 +9,11 @@ const { spawnSync } = require("child_process");
 const DEFAULT_BUDGET_TOKENS = 50000;
 const DEFAULT_MAX_ITERATIONS = 5;
 const DEFAULT_MAX_CONSECUTIVE_NO_IMPROVEMENT = 5;
+const DEFAULT_COMMAND_TIMEOUT_MS = 120000;
 
 function main(argv) {
   const [command, ...rest] = argv;
-  const args = parseArgs(rest);
+  const args = loadConfigArgs(parseArgs(rest));
 
   if (!command || command === "help" || args.help) {
     printHelp();
@@ -72,14 +73,26 @@ function runLoop(args) {
   const budgetTokens = toPositiveInt(args["budget-tokens"], DEFAULT_BUDGET_TOKENS);
   const maxIterations = toPositiveInt(args["max-iterations"], DEFAULT_MAX_ITERATIONS);
   const maxNoImprovement = toPositiveInt(args["max-no-improvement"], DEFAULT_MAX_CONSECUTIVE_NO_IMPROVEMENT);
-  const dryRun = Boolean(args["dry-run"]);
+  const commandTimeoutMs = toPositiveInt(
+    args["command-timeout-ms"] || process.env.NIGHTLY_LOOP_COMMAND_TIMEOUT_MS,
+    DEFAULT_COMMAND_TIMEOUT_MS,
+  );
+  const dryRun = toBoolean(args["dry-run"], false);
+  const allowAdapterFallback = toBoolean(args["allow-adapter-fallback"], false);
 
-  const memoryDir = path.resolve(workspace, args["memory-dir"] || "memory");
-  const resultsPath = path.resolve(memoryDir, args.results || "nightly-results.jsonl");
+  const resultsPath = path.resolve(
+    workspace,
+    args.results || path.join(args["memory-dir"] || "memory", "nightly-results.jsonl"),
+  );
+  const memoryDir = path.dirname(resultsPath);
   const variantsRoot = path.resolve(workspace, args["variants-dir"] || path.join("_nightly-loop", "variants"));
   const briefingsDir = path.resolve(workspace, args["briefings-dir"] || path.join("_nightly-loop", "briefings"));
   const stateDir = path.resolve(workspace, args["state-dir"] || path.join("_nightly-loop", "state"));
   const stopFile = path.resolve(workspace, args["stop-file"] || ".nightly-loop-stop");
+
+  for (const [label, candidate] of Object.entries({ resultsPath, variantsRoot, briefingsDir, stateDir, stopFile })) {
+    assertInside(workspace, candidate, label);
+  }
 
   for (const dir of [memoryDir, variantsRoot, briefingsDir, stateDir]) {
     fs.mkdirSync(dir, { recursive: true });
@@ -90,8 +103,12 @@ function runLoop(args) {
   const original = fs.readFileSync(target, "utf8");
   const evaluatorCommand = args["evaluator-command"] || process.env.NIGHTLY_LOOP_EVALUATOR_CMD || "";
   const variantCommand = args["variant-command"] || process.env.NIGHTLY_LOOP_VARIANT_CMD || "";
+  const adaptersConfigured = Boolean(evaluatorCommand || variantCommand);
+  const strictAdapters = adaptersConfigured && !allowAdapterFallback;
   const baselineScore = scoreText(original, metric, {
     evaluatorCommand,
+    strictAdapters,
+    commandTimeoutMs,
     target: targetRelative,
     experiment: "baseline",
   });
@@ -142,8 +159,27 @@ function runLoop(args) {
       targetPath: targetRelative,
       mode: args.mode || inferMode(targetRelative, original),
       variantCommand,
+      strictAdapters,
+      commandTimeoutMs,
     });
     const variantTokens = estimateTokens(original) + estimateTokens(variant.content);
+    if (spentTokens + variantTokens > budgetTokens) {
+      const budgetRecord = makeRecord({
+        runId,
+        experiment: `budget-${iteration}`,
+        target: targetRelative,
+        metric,
+        before: baselineScore,
+        after: bestScore,
+        status: "stopped",
+        description: "Estimated local content budget would be exceeded before writing the next variant.",
+        artifact: "",
+        estimatedTokens: 0,
+      });
+      appendRecord(resultsPath, budgetRecord);
+      records.push(budgetRecord);
+      break;
+    }
     spentTokens += variantTokens;
 
     const variantDir = path.join(variantsRoot, runId);
@@ -154,6 +190,8 @@ function runLoop(args) {
 
     const afterScore = scoreText(variant.content, metric, {
       evaluatorCommand,
+      strictAdapters,
+      commandTimeoutMs,
       target: targetRelative,
       experiment: `variant-${iteration}`,
     });
@@ -205,6 +243,9 @@ function runLoop(args) {
     records: records.length,
     spentTokens,
     budgetTokens,
+    budgetKind: "estimated-local-content",
+    commandTimeoutMs,
+    adapterMode: adaptersConfigured ? (strictAdapters ? "strict" : "fallback") : "builtin",
     briefing: path.relative(workspace, briefingPath),
     results: path.relative(workspace, resultsPath),
     completedAt: new Date().toISOString(),
@@ -278,8 +319,11 @@ function runVariantCommand(original, context) {
     target: context.targetPath,
     mode: context.mode,
   };
-  const result = runJsonCommand(context.variantCommand, payload);
+  const result = runJsonCommand(context.variantCommand, payload, { timeoutMs: context.commandTimeoutMs });
   if (!result.ok) {
+    if (context.strictAdapters) {
+      throw new Error(`Variant command failed for iteration ${context.iteration}: ${result.error}`);
+    }
     return {
       slug: "variant-command-error",
       description: `Variant command failed: ${result.error}`,
@@ -299,6 +343,9 @@ function runVariantCommand(original, context) {
       description: result.data.description || "Generated by external variant command.",
       content: result.data.content,
     };
+  }
+  if (context.strictAdapters) {
+    throw new Error(`Variant command returned no content for iteration ${context.iteration}`);
   }
   return null;
 }
@@ -418,8 +465,13 @@ function scoreText(text, metric, context) {
     target: context.target,
     experiment: context.experiment,
   };
-  const result = runJsonCommand(context.evaluatorCommand, payload);
-  if (!result.ok) return evaluateText(text, metric);
+  const result = runJsonCommand(context.evaluatorCommand, payload, { timeoutMs: context.commandTimeoutMs });
+  if (!result.ok) {
+    if (context.strictAdapters) {
+      throw new Error(`Evaluator command failed for ${context.experiment}: ${result.error}`);
+    }
+    return evaluateText(text, metric);
+  }
   if (typeof result.data === "number") return clampScore(result.data);
   if (typeof result.data === "string") {
     const parsed = Number.parseFloat(result.data);
@@ -428,17 +480,25 @@ function scoreText(text, metric, context) {
   if (result.data && Number.isFinite(Number(result.data.score))) {
     return clampScore(Number(result.data.score));
   }
+  if (context.strictAdapters) {
+    throw new Error(`Evaluator command returned no numeric score for ${context.experiment}`);
+  }
   return evaluateText(text, metric);
 }
 
-function runJsonCommand(command, payload) {
+function runJsonCommand(command, payload, options = {}) {
   const child = spawnSync(command, {
     input: JSON.stringify(payload),
     encoding: "utf8",
     shell: true,
     maxBuffer: 10 * 1024 * 1024,
+    timeout: options.timeoutMs || DEFAULT_COMMAND_TIMEOUT_MS,
+    killSignal: "SIGTERM",
   });
-  if (child.error) return { ok: false, error: child.error.message };
+  if (child.error) {
+    const timedOut = child.error.code === "ETIMEDOUT";
+    return { ok: false, error: timedOut ? `timeout after ${options.timeoutMs || DEFAULT_COMMAND_TIMEOUT_MS}ms` : child.error.message };
+  }
   if (child.status !== 0) {
     return { ok: false, error: (child.stderr || `exit ${child.status}`).trim() };
   }
@@ -449,6 +509,27 @@ function runJsonCommand(command, payload) {
   } catch (_error) {
     return { ok: true, data: stdout };
   }
+}
+
+function loadConfigArgs(cliArgs) {
+  if (!cliArgs.config) return cliArgs;
+  const workspace = path.resolve(cliArgs.workspace || process.cwd());
+  const configPath = path.resolve(workspace, String(cliArgs.config));
+  assertInside(workspace, configPath, "config");
+  const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  return { ...normalizeConfig(config), ...cliArgs };
+}
+
+function normalizeConfig(config) {
+  const normalized = {};
+  for (const [key, value] of Object.entries(config || {})) {
+    normalized[camelToKebab(key)] = value;
+  }
+  return normalized;
+}
+
+function camelToKebab(value) {
+  return String(value).replace(/[A-Z]/g, (match) => `-${match.toLowerCase()}`);
 }
 
 function clampScore(value) {
@@ -560,13 +641,23 @@ function toPositiveInt(value, fallback) {
   return parsed;
 }
 
+function toBoolean(value, fallback) {
+  if (value === undefined) return fallback;
+  if (typeof value === "boolean") return value;
+  const normalized = String(value).toLowerCase();
+  if (["1", "true", "yes", "on"].includes(normalized)) return true;
+  if (["0", "false", "no", "off"].includes(normalized)) return false;
+  return fallback;
+}
+
 function estimateTokens(text) {
   return Math.ceil(String(text).length / 4);
 }
 
 function makeRunId(targetPath) {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "Z");
-  const hash = crypto.createHash("sha1").update(`${targetPath}:${stamp}`).digest("hex").slice(0, 8);
+  const nonce = crypto.randomBytes(4).toString("hex");
+  const hash = crypto.createHash("sha1").update(`${targetPath}:${stamp}:${nonce}`).digest("hex").slice(0, 8);
   return `${stamp}-${hash}`;
 }
 
@@ -599,6 +690,11 @@ Commands:
 
 Example:
   nightly-loop run --target skills/nightly-loop/SKILL.md --metric "clarity and safety" --max-iterations 3
+
+Options:
+  --config <path>                  Load JSON config, CLI flags override config values
+  --command-timeout-ms <ms>        Timeout for variant/evaluator adapter commands
+  --allow-adapter-fallback         Fall back to built-in scoring/generation if adapters fail
 `);
 }
 
@@ -611,4 +707,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evaluateText, parseArgs, runLoop };
+module.exports = { evaluateText, loadConfigArgs, makeRunId, parseArgs, runLoop };
