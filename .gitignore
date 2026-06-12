@@ -1,2 +1,5 @@
 _variants/
 results.tsv
+_nightly-loop/
+memory/nightly-results*.jsonl*
+.nightly-loop-stop

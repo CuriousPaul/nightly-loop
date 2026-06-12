@@ -17,7 +17,7 @@ user-invocable: true
 
 ## 개요
 
-Karpathy의 autoresearch에서 핵심 패턴을 추출한 범용 자율 실험 스킬이다. AI 에이전트가 사람이 자는 동안(또는 지정 시간 동안) 가설을 세우고, 실험하고, 결과를 기록한다. 프롬프트 최적화, 규칙 검증, 코드 개선 등 어떤 대상이든 실험 가능하다.
+Karpathy의 autoresearch에서 핵심 패턴을 추출한 범용 자율 실험 스킬이다. 이 repo에는 실제 실행용 `bin/nightly-loop-runner.js`가 포함되어 있다. OpenClaw cron이나 사용자가 이 runner를 호출하면 사람이 자는 동안(또는 지정 시간 동안) 가설을 세우고, 실험하고, 결과를 기록한다.
 
 핵심 원칙:
 - **LOOP FOREVER** — 사람이 멈출 때까지 계속 실험
@@ -33,8 +33,9 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 
 1. **Setup** — 실험 대상·메트릭·예산·Kill Switch 정의
 2. **Baseline** — 현재 상태 그대로 메트릭 측정
-3. **LOOP** — 가설→실험→측정→기록→keep/discard 반복
-4. **Briefing** — 결과 리포트 생성
+3. **Runner 실행** — `node bin/nightly-loop-runner.js run ...`
+4. **LOOP** — 가설→실험→측정→기록→keep/discard 반복
+5. **Briefing** — 결과 리포트 생성
 
 ## 실행 규칙
 
@@ -64,6 +65,22 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 - Kill Switch 기본값: 연속 실패 5회 OR 예산 초과
 - 종료 시각 기본값: 오전 6:00
 
+실제 실행 명령:
+```bash
+node bin/nightly-loop-runner.js run \
+  --target skills/nightly-loop/SKILL.md \
+  --metric "clarity and safety" \
+  --max-iterations 3 \
+  --budget-tokens 30000
+```
+
+LLM/OpenClaw 기반 변형·평가를 붙일 때는 runner adapter hook을 사용한다:
+```bash
+NIGHTLY_LOOP_VARIANT_CMD="./scripts/generate-variant-with-openclaw" \
+NIGHTLY_LOOP_EVALUATOR_CMD="./scripts/evaluate-variant-with-openclaw" \
+node bin/nightly-loop-runner.js run --target skills/nightly-loop/SKILL.md
+```
+
 **토큰 예산 가이드:**
 | 실험 규모 | 추천 예산 | 근거 |
 |----------|----------|------|
@@ -75,7 +92,7 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 ### Phase 1: 베이스라인 측정
 
 ```
-현재 상태 그대로 실행 → 메트릭 측정 → results.tsv에 baseline 행 추가
+현재 상태 그대로 실행 → 메트릭 측정 → `memory/nightly-results.jsonl`에 baseline 행 추가
 ```
 
 **베이스라인 없이 실험 금지.** 감 튜닝 금지. 반드시 수치로.
@@ -87,7 +104,7 @@ WHILE TRUE:
   1. 이전 실험 결과 참고 → 새 가설/변형 생성
   2. 변형 적용 (원본 수정 금지, 별도 저장)
   3. 동일 조건에서 메트릭 측정
-  4. results.tsv 기록
+  4. JSONL results 기록
   5. 베이스라인 대비 개선 → KEEP, 미개선 → DISCARD(롤백)
   7. 1로 돌아감
 
@@ -104,13 +121,13 @@ STOP 조건:
 
 ### Phase 3: 결과 기록
 
-**results 형식** — JSONL (TSV 대체, 스키마 버전 관리 가능):
+**results 형식** — JSONL (canonical, 스키마 버전 관리 가능):
 
 ```jsonl
 {"v":1,"ts":"2025-06-12T02:00:00","exp":"prompt-v1","target":"council","before":7.2,"after":7.8,"delta":+0.6,"status":"keep","desc":"시스템 프롬프트 간결화"}
 ```
 
-> TSV도 여전히 지원. 파일 없으면 자동으로 JSONL 생성.
+> TSV는 더 이상 canonical이 아니다. runner는 JSONL을 쓴다.
 > 스키마 버전(`v` 필드)으로 호환성 관리.
 
 | 컬럼 | 설명 |
@@ -206,9 +223,10 @@ STOP 조건:
 
 | 산출물 | 위치 | 설명 |
 |--------|------|------|
-| results.tsv | `memory/nightly-results.tsv` | 전체 실험 기록 |
-| 변형 파일 | `{대상}/_variants/` | keep/discard된 변형들 |
-| 브리핑 | 채널 직접 전송 | 요약 리포트 |
+| results.jsonl | `memory/nightly-results.jsonl` | 전체 실험 기록 |
+| 변형 파일 | `_nightly-loop/variants/<run-id>/` | keep/discard된 변형들 |
+| 브리핑 | `_nightly-loop/briefings/<run-id>.md` | 요약 리포트 |
+| 상태 파일 | `_nightly-loop/state/latest.json` | cron health check용 최신 상태 |
 
 ## 주의사항
 

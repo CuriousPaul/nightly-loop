@@ -1,104 +1,157 @@
-# nightly-loop — Autonomous Experiment Loop for OpenClaw
+# nightly-loop — Autonomous Experiment Loop Runner for OpenClaw
 
-> Karpathy's autoresearch paradigm, packaged as an OpenClaw skill.
+> Karpathy's autoresearch paradigm, packaged as an OpenClaw skill plus a runnable local runner.
 
-## What it does
+## What It Does
 
-An AI agent autonomously runs experiment loops overnight (or for any duration):
-1. **Generate hypothesis** → modify prompts, rules, or code
-2. **Run experiment** → measure against baseline
-3. **Record results** → structured TSV log
-4. **Keep or Discard** → keep improvements, rollback failures
-5. **LOOP FOREVER** → repeat until stopped or budget exhausted
+This repo contains both:
 
-Wake up to a briefing with validated improvements.
+- an OpenClaw skill that explains the nightly-loop workflow
+- a CLI runner that actually executes isolated experiment loops
 
-## Quick start
+The runner can be called manually or by an OpenClaw cron job. It:
+
+1. **Measures a baseline** against the original target
+2. **Generates candidate variants** in an isolated folder
+3. **Scores each candidate** against the same metric
+4. **Records keep/discard results** to JSONL
+5. **Writes a morning briefing** with the best candidate
+
+The original target file is never modified automatically. A human reviews and applies the kept candidate.
+
+By default the runner uses deterministic built-in variant generation and scoring so it can run anywhere.
+For real OpenClaw/LLM-backed experiments, connect external commands with `NIGHTLY_LOOP_VARIANT_CMD` and `NIGHTLY_LOOP_EVALUATOR_CMD`.
+
+## Quick Start
 
 ```bash
-# Install
-openclaw skills install nightly-loop
+# Verify the runner
+npm test
 
-# Or manual
+# Run a small smoke test
+npm run smoke
+
+# Or call the runner directly
+node bin/nightly-loop-runner.js run \
+  --target skills/nightly-loop/SKILL.md \
+  --metric "clarity and safety" \
+  --max-iterations 3 \
+  --budget-tokens 30000
+```
+
+## OpenClaw Automation
+
+Skill installation makes the workflow invocable, but it does not schedule runs by itself.
+For automatic overnight execution, schedule the runner with OpenClaw cron.
+
+```bash
+# Manual skill install
 cp -r skills/nightly-loop ~/.openclaw/workspace/skills/
 
-# Verify
-openclaw skills list | grep nightly-loop
+# Verify skill discovery
+openclaw skills check
 ```
 
-## Usage
+Cron should call:
 
-**Minimal (just target, rest auto):**
-```
-"nightly-loop 시작. 대상: council 스킬 프롬프트."
-```
-
-**Full specification:**
-```
-"nightly-loop 시작. 대상: [experiment target]. 메트릭: [success criteria]. 예산: [token/time budget]."
+```bash
+node bin/nightly-loop-runner.js run \
+  --target skills/nightly-loop/SKILL.md \
+  --metric "clarity and safety" \
+  --max-iterations 3 \
+  --budget-tokens 30000
 ```
 
-### Examples
+See `docs/openclaw-cron.md` for the cron contract.
 
-**Prompt optimization (minimal):**
-> "nightly-loop 시작. 대상: council 스킬 프롬프트."
+## LLM Adapter Hooks
 
-**A/B test rules (full spec):**
-> "nightly-loop 시작. 대상: AGENTS.md eval-first 규칙. 메트릭: 준수율 80%↑. 예산: 토큰 30K."
+The runner sends JSON on stdin to adapter commands.
 
-**Kill switch:**
-> "nightly-loop 중단."
+Variant command input:
 
-## Experiment types
+```json
+{"original":"...","iteration":1,"metric":"clarity","target":"skills/demo/SKILL.md","mode":"skill"}
+```
+
+Variant command output:
+
+```json
+{"slug":"short-name","description":"what changed","content":"full candidate file content"}
+```
+
+Evaluator command input:
+
+```json
+{"text":"...","metric":"clarity","target":"skills/demo/SKILL.md","experiment":"variant-1"}
+```
+
+Evaluator command output:
+
+```json
+{"score":8.7,"notes":"optional"}
+```
+
+Example:
+
+```bash
+NIGHTLY_LOOP_VARIANT_CMD="./scripts/generate-variant-with-openclaw" \
+NIGHTLY_LOOP_EVALUATOR_CMD="./scripts/evaluate-variant-with-openclaw" \
+node bin/nightly-loop-runner.js run \
+  --target skills/nightly-loop/SKILL.md \
+  --metric "clarity and safety"
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `run` | Execute an isolated experiment loop |
+| `status` | Print latest run state |
+| `report` | Print latest briefing |
+
+## Artifacts
+
+| Artifact | Purpose |
+|---|---|
+| `memory/nightly-results.jsonl` | Append-only result records |
+| `_nightly-loop/variants/<run-id>/` | Candidate variants |
+| `_nightly-loop/briefings/<run-id>.md` | Morning briefing |
+| `_nightly-loop/state/latest.json` | Latest health/status |
+
+## Results Format
+
+Results are recorded as JSONL:
+
+```jsonl
+{"v":1,"ts":"2026-06-12T02:00:00.000Z","runId":"20260612T020000Z-abcd1234","experiment":"variant-1","target":"skills/nightly-loop/SKILL.md","metric":"clarity and safety","before":7.2,"after":7.8,"delta":0.6,"status":"keep","description":"Add execution contract","artifact":"_nightly-loop/variants/.../01-execution-contract.md","estimatedTokens":2400}
+```
+
+## Safety Contract
+
+- Original files are **never modified** by the runner.
+- Variants are written under `_nightly-loop/variants/`.
+- Results are append-only JSONL records.
+- Token usage is estimated and capped.
+- Manual stop file: `.nightly-loop-stop`.
+- Final application requires human approval.
+
+## Experiment Types
 
 | Type | Target | Metric |
 |------|--------|--------|
-| Prompt/_skill optimization | SKILL.md files | Response quality (1-10) |
-| Rule A/B testing | AGENTS.md rules | Compliance rate (%) |
-| Code/config optimization | Scripts, configs | Performance, accuracy |
+| Prompt/skill optimization | `SKILL.md` files | Clarity, safety, completeness |
+| Rule A/B testing | Rule documents | Compliance rate or rubric score |
+| Code/config optimization | Scripts, configs | Performance, accuracy, reliability |
 
-## Key principles (stolen from Karpathy)
-
-- **LOOP FOREVER** — agent runs until human stops it
-- **Keep/Discard** — only keep improvements, rollback everything else
-- **Experiment memory** — all results recorded in `results.tsv`, injected as context for next loop
-- **Kill Switch** — budget cap + consecutive failure limit + manual stop
-- **Evaluator separation** — generation model ≠ evaluation model (prevents self-bias)
-
-## Safety
-
-- Original files are **never modified** — variants stored in `_variants/` folder
-- Token budget enforced — stops when exceeded
-- Failed experiments archived (not deleted) for learning
-- 5 consecutive no-improvement → auto escalation
-
-## Results format
-
-Results are recorded in tab-separated format:
-
-```
-timestamp	experiment	target	metric_before	metric_after	delta	status	description
-2026-06-12T02:00	prompt-v1	council	7.2	7.8	+0.6	keep	시스템 프롬프트 간결화
-```
-
-## Token budget guide
+## Token Budget Guide
 
 | Experiment scope | Recommended budget | Reasoning |
 |-----------------|-------------------|----------|
-| Single skill prompt | 20K | 3 variants × 3 tests × ~2K |
-| 3 rules A/B test | 30K | 3 rules × 3 models × ~3K |
+| Single skill prompt | 20K | 3 variants x 3 tests x about 2K |
+| 3 rules A/B test | 30K | 3 rules x 3 models x about 3K |
 | 3 skills + 5 rules | 80K | Full scan |
 | Unknown | 50K | Safe default |
-
-From the first experiment run (2026-06-12):
-
-| Finding | Detail |
-|---------|--------|
-| eval-first rule is essential | +100% effect when present, 0% without |
-| Pre-flight Gate was WEAK | 33% compliance → redesigned with explicit format |
-| Evaluator separation is critical | Same model generating + evaluating = self-bias |
-| LLM-generated variants need diff check | High score ≠ quality variant |
-| MiniMax best at rule compliance | GLM worst. Qwen3 best for evaluation |
 
 ## License
 
@@ -106,4 +159,4 @@ MIT
 
 ## Credits
 
-Inspired by [karpathy/autoresearch](https://github.com/karpathy/autoresearch) (⭐86K+).
+Inspired by [karpathy/autoresearch](https://github.com/karpathy/autoresearch).
