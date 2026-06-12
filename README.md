@@ -28,17 +28,23 @@ openclaw skills list | grep nightly-loop
 
 ## Usage
 
+**Minimal (just target, rest auto):**
 ```
-"nightly-loop 시작. 대상: [experiment target]. 메트릭: [success criteria]. 예산: [token/time budget]. 고고."
+"nightly-loop 시작. 대상: council 스킬 프롬프트."
+```
+
+**Full specification:**
+```
+"nightly-loop 시작. 대상: [experiment target]. 메트릭: [success criteria]. 예산: [token/time budget]."
 ```
 
 ### Examples
 
-**Prompt optimization:**
-> "nightly-loop 시작. 대상: council 스킬 프롬프트. 메트릭: 응답 품질 8점↑. 예산: 토큰 50K. 고고."
+**Prompt optimization (minimal):**
+> "nightly-loop 시작. 대상: council 스킬 프롬프트."
 
-**A/B test rules:**
-> "nightly-loop 시작. 대상: AGENTS.md eval-first 규칙. 메트릭: 준수율 80%↑. 예산: 토큰 30K. 고고."
+**A/B test rules (full spec):**
+> "nightly-loop 시작. 대상: AGENTS.md eval-first 규칙. 메트릭: 준수율 80%↑. 예산: 토큰 30K."
 
 **Kill switch:**
 > "nightly-loop 중단."
@@ -75,7 +81,14 @@ timestamp	experiment	target	metric_before	metric_after	delta	status	description
 2026-06-12T02:00	prompt-v1	council	7.2	7.8	+0.6	keep	시스템 프롬프트 간결화
 ```
 
-## Lessons learned
+## Token budget guide
+
+| Experiment scope | Recommended budget | Reasoning |
+|-----------------|-------------------|----------|
+| Single skill prompt | 20K | 3 variants × 3 tests × ~2K |
+| 3 rules A/B test | 30K | 3 rules × 3 models × ~3K |
+| 3 skills + 5 rules | 80K | Full scan |
+| Unknown | 50K | Safe default |
 
 From the first experiment run (2026-06-12):
 

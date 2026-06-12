@@ -42,7 +42,12 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 
 시작 명령어 형식:
 ```
-"nightly-loop 시작. 대상: [실험 대상]. 메트릭: [성공 기준]. 예산: [토큰/시간]. 고고."
+"nightly-loop 시작. 대상: [실험 대상]. 메트릭: [성공 기준]. 예산: [토큰/시간]."
+```
+
+**최소 입력:** 대상만 지정하면 나머지는 기본값 자동 적용.
+```
+"nightly-loop 시작. 대상: council 스킬 프롬프트."
 ```
 
 **필수 수집 항목:**
@@ -58,6 +63,14 @@ nightly-loop 야간실험 자율실험 autoresearch 밤새실험 keep-discard A/
 - 예산 기본값: 50,000 토큰
 - Kill Switch 기본값: 연속 실패 5회 OR 예산 초과
 - 종료 시각 기본값: 오전 6:00
+
+**토큰 예산 가이드:**
+| 실험 규모 | 추천 예산 | 근거 |
+|----------|----------|------|
+| 단일 스킬 프롬프트 | 20K | 3변형 × 3테스트 × ~2K |
+| 규칙 A/B 3개 | 30K | 3규칙 × 3모델 × ~3K |
+| 스킬 3개+규칙 5개 | 80K | 전체 풀 스캔 |
+| 예산 모를 때 | 50K | 안전한 기본값 |
 
 ### Phase 1: 베이스라인 측정
 
@@ -91,12 +104,14 @@ STOP 조건:
 
 ### Phase 3: 결과 기록
 
-**results.tsv 형식** (탭 구분):
+**results 형식** — JSONL (TSV 대체, 스키마 버전 관리 가능):
 
+```jsonl
+{"v":1,"ts":"2025-06-12T02:00:00","exp":"prompt-v1","target":"council","before":7.2,"after":7.8,"delta":+0.6,"status":"keep","desc":"시스템 프롬프트 간결화"}
 ```
-timestamp	experiment	target	metric_before	metric_after	delta	status	description
-2026-06-12T02:00	prompt-v1	7.2	7.8	+0.6	keep	시스템 프롬프트 간결화
-```
+
+> TSV도 여전히 지원. 파일 없으면 자동으로 JSONL 생성.
+> 스키마 버전(`v` 필드)으로 호환성 관리.
 
 | 컬럼 | 설명 |
 |------|------|
@@ -140,6 +155,8 @@ timestamp	experiment	target	metric_before	metric_after	delta	status	description
 | **실패 아카이브** | 폐기된 실험도 기록 (학습 자료) |
 | **수렴 체크** | 5회 연속 개선 없으면 에스컬레이션 |
 | **Kill Switch** | "nightly-loop 중단" 명령으로 즉시 정지 |
+| **샌드박스** | 코드/스크립트 실험 시 git worktree 또는 임시 디렉토리에서만 실행 |
+| **결과 백업** | results 파일 루프 시작 시 자동 백업, 손상 시 이전 버전 복구 |
 
 ## 실험 대상 유형별 가이드
 
@@ -149,7 +166,11 @@ timestamp	experiment	target	metric_before	metric_after	delta	status	description
 대상: SKILL.md 파일들
 변형 방법: 간결화 / 예시 추가 / 구조 재정렬
 평가: 테스트 케이스 3개로 응답 품질 점수 (1~10)
+평가모델 분리:
+  - 생성: gemma3:27b 또는 qwen3:30b
+  - 평가: qwen3:30b + MiniMax (교차 검증)
 주의: 보안/절대규칙 섹션 수정 금지
+       LLM 생성 변형은 반드시 diff 확인 (점수만 신뢰 금지)
 ```
 
 ### 유형 B: 운영 규칙 검증 (A/B 테스트)
@@ -172,14 +193,14 @@ timestamp	experiment	target	metric_before	metric_after	delta	status	description
 
 ## 사용 예시
 
-**예시 1: 스킬 프롬프트 최적화**
-> "nightly-loop 시작. 대상: council, decision-arc 스킬 프롬프트. 메트릭: 응답 품질 8점↑. 예산: 토큰 50K. 고고."
+**예시 1: 스킬 프롬프트 최적화 (최소 입력)**
+> "nightly-loop 시작. 대상: council 스킬 프롬프트."
 
-**예시 2: 규칙 A/B 테스트**
-> "nightly-loop 시작. 대상: AGENTS.md Pre-flight Gate 규칙. 메트릭: 준수율 80%↑. 평가모델: qwen3+minimax+glm 교차검증. 예산: 토큰 30K. 고고."
+**예시 2: 규칙 A/B 테스트 (상세 지정)**
+> "nightly-loop 시작. 대상: AGENTS.md Pre-flight Gate 규칙. 메트릭: 준수율 80%↑. 평가모델: qwen3+minimax 교차검증. 예산: 토큰 30K."
 
 **예시 3: 오버나잇 PMF 검증**
-> "nightly-loop 시작. 대상: 길드원 OOO 사업 아이디어 PMF 검증. 메트릭: 가설 검증 5개 이상. 예산: 오전 6시까지. 고고."
+> "nightly-loop 시작. 대상: 사업 아이디어 PMF 검증. 메트릭: 가설 검증 5개 이상. 예산: 오전 6시까지."
 
 ## 출력 형식
 
